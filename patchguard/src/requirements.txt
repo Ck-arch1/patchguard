@@ -1,0 +1,1 @@
+# Intentionally empty: boto3 ships with the Lambda Python runtime; GitHub and Gemini are called via urllib.
