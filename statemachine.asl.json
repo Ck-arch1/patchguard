@@ -1,0 +1,69 @@
+{
+  "Comment": "PatchGuard PR audit",
+  "StartAt": "FetchDiff",
+  "States": {
+    "FetchDiff": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {"FunctionName": "${FetchDiffArn}", "Payload.$": "$"},
+      "OutputPath": "$.Payload",
+      "Retry": [{"ErrorEquals": ["States.ALL"], "IntervalSeconds": 2, "MaxAttempts": 3, "BackoffRate": 2}],
+      "Next": "Analyze"
+    },
+    "Analyze": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {"FunctionName": "${AnalyzeArn}", "Payload.$": "$"},
+      "OutputPath": "$.Payload",
+      "Retry": [{"ErrorEquals": ["States.ALL"], "IntervalSeconds": 5, "MaxAttempts": 3, "BackoffRate": 2}],
+      "Next": "HasFindings"
+    },
+    "HasFindings": {
+      "Type": "Choice",
+      "Choices": [{"Variable": "$.finding_count", "NumericGreaterThan": 0, "Next": "PatchAll"}],
+      "Default": "Record"
+    },
+    "PatchAll": {
+      "Type": "Map",
+      "ItemsPath": "$.groups",
+      "MaxConcurrency": 3,
+      "ItemSelector": {
+        "repo.$": "$.repo",
+        "head_sha.$": "$.head_sha",
+        "path.$": "$$.Map.Item.Value.path",
+        "findings.$": "$$.Map.Item.Value.findings"
+      },
+      "ItemProcessor": {
+        "ProcessorConfig": {"Mode": "INLINE"},
+        "StartAt": "PatchValidate",
+        "States": {
+          "PatchValidate": {
+            "Type": "Task",
+            "Resource": "arn:aws:states:::lambda:invoke",
+            "Parameters": {"FunctionName": "${PatchArn}", "Payload.$": "$"},
+            "OutputPath": "$.Payload",
+            "Retry": [{"ErrorEquals": ["States.ALL"], "IntervalSeconds": 5, "MaxAttempts": 2, "BackoffRate": 2}],
+            "End": true
+          }
+        }
+      },
+      "ResultPath": "$.patches",
+      "Next": "Comment"
+    },
+    "Comment": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {"FunctionName": "${CommentArn}", "Payload.$": "$"},
+      "OutputPath": "$.Payload",
+      "Retry": [{"ErrorEquals": ["States.ALL"], "IntervalSeconds": 2, "MaxAttempts": 3, "BackoffRate": 2}],
+      "Next": "Record"
+    },
+    "Record": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {"FunctionName": "${RecordArn}", "Payload.$": "$"},
+      "OutputPath": "$.Payload",
+      "End": true
+    }
+  }
+}

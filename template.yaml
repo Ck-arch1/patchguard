@@ -1,0 +1,129 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: PatchGuard - autonomous PR security auditor
+
+Parameters:
+  ModelId:
+    Type: String
+    Description: Bedrock model/inference-profile ID, or a Gemini model ID such as gemini-3.5-flash when LlmProvider=gemini
+  LlmProvider:
+    Type: String
+    Default: bedrock
+    AllowedValues: [bedrock, gemini]
+  SecretName:
+    Type: String
+    Default: patchguard/github
+
+Globals:
+  Function:
+    Runtime: python3.12
+    CodeUri: src/
+    Timeout: 120
+    MemorySize: 512
+    Environment:
+      Variables:
+        MODEL_ID: !Ref ModelId
+        LLM_PROVIDER: !Ref LlmProvider
+        SECRET_ID: !Ref SecretName
+        TABLE_NAME: !Ref Table
+
+Resources:
+  Table:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - {AttributeName: repo, AttributeType: S}
+        - {AttributeName: sk, AttributeType: S}
+      KeySchema:
+        - {AttributeName: repo, KeyType: HASH}
+        - {AttributeName: sk, KeyType: RANGE}
+
+  WebhookFn:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: patchguard.webhook.handler
+      Timeout: 10
+      Environment:
+        Variables:
+          STATE_MACHINE_ARN: !Ref StateMachine
+      Policies:
+        - Statement:
+            - {Effect: Allow, Action: states:StartExecution, Resource: !Ref StateMachine}
+            - Effect: Allow
+              Action: secretsmanager:GetSecretValue
+              Resource: !Sub arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${SecretName}-*
+      Events:
+        Api:
+          Type: HttpApi
+          Properties: {Path: /webhook, Method: POST}
+
+  FetchDiffFn:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: patchguard.fetch_diff.handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: secretsmanager:GetSecretValue
+              Resource: !Sub arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${SecretName}-*
+
+  AnalyzeFn:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: patchguard.analyze.handler
+      Policies:
+        - Statement:
+            - {Effect: Allow, Action: ['bedrock:InvokeModel', 'bedrock:Converse'], Resource: '*'}
+
+  PatchFn:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: patchguard.patch.handler
+      Timeout: 300
+      Policies:
+        - Statement:
+            - {Effect: Allow, Action: ['bedrock:InvokeModel', 'bedrock:Converse'], Resource: '*'}
+            - Effect: Allow
+              Action: secretsmanager:GetSecretValue
+              Resource: !Sub arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${SecretName}-*
+
+  CommentFn:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: patchguard.comment.handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: secretsmanager:GetSecretValue
+              Resource: !Sub arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${SecretName}-*
+
+  RecordFn:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: patchguard.record.handler
+      Policies:
+        - DynamoDBCrudPolicy: {TableName: !Ref Table}
+
+  StateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      DefinitionUri: statemachine.asl.json
+      DefinitionSubstitutions:
+        FetchDiffArn: !GetAtt FetchDiffFn.Arn
+        AnalyzeArn: !GetAtt AnalyzeFn.Arn
+        PatchArn: !GetAtt PatchFn.Arn
+        CommentArn: !GetAtt CommentFn.Arn
+        RecordArn: !GetAtt RecordFn.Arn
+      Policies:
+        - LambdaInvokePolicy: {FunctionName: !Ref FetchDiffFn}
+        - LambdaInvokePolicy: {FunctionName: !Ref AnalyzeFn}
+        - LambdaInvokePolicy: {FunctionName: !Ref PatchFn}
+        - LambdaInvokePolicy: {FunctionName: !Ref CommentFn}
+        - LambdaInvokePolicy: {FunctionName: !Ref RecordFn}
+
+Outputs:
+  WebhookUrl:
+    Value: !Sub https://${ServerlessHttpApi}.execute-api.${AWS::Region}.amazonaws.com/webhook
+  TableName:
+    Value: !Ref Table
