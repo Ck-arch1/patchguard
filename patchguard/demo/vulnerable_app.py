@@ -14,3 +14,7 @@ def read_upload(filename: str) -> str:
     # Path traversal: ../../etc/passwd escapes UPLOAD_DIR
     with open(os.path.join(UPLOAD_DIR, filename)) as f:
         return f.read()
+
+def ping_host(host: str):
+    # Command injection flaw for PatchGuard demo
+    os.system(f"ping -c 1 {host}")
